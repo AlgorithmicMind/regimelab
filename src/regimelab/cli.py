@@ -9,10 +9,11 @@ from __future__ import annotations
 import datetime as dt
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -41,24 +42,15 @@ def _load_settings(config: Path | None = None) -> Settings:
     """Load settings, optionally from a specific TOML file.
 
     Pydantic-settings reads ``.env`` and ``regimelab.toml`` by default. A custom
-    ``--config`` path is parsed and passed as init overrides, so it has higher
-    precedence than the default file. If the file does not exist, defaults are
-    used and the user is warned.
+    ``--config`` path replaces the default TOML source while preserving
+    environment-variable precedence (``ENV > TOML``), and fails closed if the
+    file does not exist or contains disallowed keys.
     """
-    overrides: dict[str, Any] = {}
-    if config is not None:
-        if not config.is_file():
-            typer.secho(
-                f"config file {config} not found, using defaults",
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
-        else:
-            with config.open("rb") as fh:
-                overrides = tomllib.load(fh)
+    if config is not None and not config.is_file():
+        raise typer.BadParameter(f"config file not found: {config}")
     try:
-        return Settings(**overrides)
-    except Exception as exc:
+        return Settings.from_toml(config) if config is not None else Settings()
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         raise typer.BadParameter(f"could not load settings: {exc}") from exc
 
 
@@ -93,6 +85,7 @@ def run(
     settings = _load_settings(config)
     console = Console()
     total_phases = 4 if report is not None else 3
+    path: Path | None = None
 
     with Progress(
         SpinnerColumn(),
@@ -133,15 +126,15 @@ def run(
         )
 
         if report is not None:
-            _status(f"Writing interactive HTML report to {report}...")
+            _status(f"Writing interactive HTML report to {escape_markup(str(report))}...")
             path = write_html_report(result, report)
             progress.update(overall, completed=total_phases)
 
-        if tui:
-            try:
-                RegimeLabApp(result).run()
-            except ModuleNotFoundError as exc:
-                raise typer.BadParameter(str(exc)) from exc
+    if tui:
+        try:
+            RegimeLabApp(result).run()
+        except ModuleNotFoundError as exc:
+            raise typer.BadParameter(str(exc)) from exc
 
     if result.backtest is not None:
         summary_lines = [
@@ -152,8 +145,8 @@ def run(
     else:
         summary_lines = ["Backtest result not available."]
 
-    if report is not None:
-        summary_lines.append(f"Report written: {path}")
+    if path is not None:
+        summary_lines.append(f"Report written: {escape_markup(str(path))}")
 
     console.print(
         Panel.fit(

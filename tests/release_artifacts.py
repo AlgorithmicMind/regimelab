@@ -34,6 +34,7 @@ _SOURCE_FILES = (
     "uv.lock",
     "README.md",
     "CHANGELOG.md",
+    "SECURITY.md",
     "LICENSE",
     "docs/architecture.md",
     "docs/next_open_execution.md",
@@ -79,7 +80,8 @@ def main() -> None:
         assert len(entrypoints) == 1
         assert "regimelab = regimelab.cli:app" in wheel.read(entrypoints[0]).decode("utf-8")
         for name in names:
-            assert not name.startswith(("tests/", "artifacts/", "workspaces/", ".venv/"))
+            assert not name.startswith(("tests/", "artifacts/", ".venv/"))
+            assert Path(name).name != "mypy_errors.txt"
             assert ".env" not in Path(name).parts
 
     prefix = f"regimelab-{version}/"
@@ -95,7 +97,8 @@ def main() -> None:
             assert member.read() == (source / relative).read_bytes(), relative
         for name in files:
             relative = name.removeprefix(prefix)
-            assert not relative.startswith(("artifacts/", "workspaces/", ".venv/", ".git/"))
+            assert not relative.startswith(("artifacts/", ".venv/", ".git/", ".test-artifacts/"))
+            assert Path(relative).name != "mypy_errors.txt"
             assert ".env" not in Path(relative).parts
 
     print(

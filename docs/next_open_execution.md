@@ -1,10 +1,6 @@
 # Next-open execution: implementation specification
 
-Status: **Baseline ledger: 0.4.0. The `rebalance_policy` extension is prepared
-as a 0.5.0 release candidate; not published or installed in Aegis.** The
-selected-HMM-restart metadata fix is independent of this API. Publication is
-a separate manual maintainer action. No allocation selection, registered
-experiment rerun or production migration is authorized.
+Status: **Baseline ledger: 0.4.0. The `rebalance_policy` extension is included in 0.5.0.** The selected-HMM-restart metadata fix is independent of this API.
 
 This specification introduces an explicit, opt-in position ledger. It does not
 change the existing `simulate_weights` / `run_backtest` numeric convention,
@@ -164,9 +160,9 @@ daily cash reset or new economic rebalancing band.
 
 Both modes retain all publication, observation-mask and missing-price rules.
 In particular, this SDK can admit an instruction at a later opening after a
-late publication; a caller requiring one original intended opening (such as
-Aegis) must reject a missed opening before supplying that instruction. This
-extension does not change or bypass the caller's stricter eligibility gates.
+late publication; a caller requiring one original intended opening must reject a
+missed opening before supplying that instruction. This extension does not change
+or bypass the caller's stricter eligibility gates.
 An end-of-window decision without a later supplied opening remains unfilled.
 
 ## 5. Result and benchmark
@@ -220,7 +216,8 @@ does not itself validate any strategy, source availability or allocation.
 ## 6. Acceptance and validation
 
 Use deterministic synthetic inputs; freeze their expected answers before
-writing implementation. No market-data downloads or E0-E4 reruns in this step.
+writing implementation. No live market-data downloads are required to run the
+acceptance suite.
 
 - Cash through close 100, buy at open 103, close 104: return `104/103 - 1`.
 - Hold one unit at close 100, sell at open 90, close 80: closing cash 90.
@@ -244,7 +241,6 @@ writing implementation. No market-data downloads or E0-E4 reruns in this step.
 - Verify exact legacy golden preservation and selected-fit HMM convergence
   metadata independently. Neither fix selects a model or allocation.
 
-The existing Aegis experiment starts ingestion in 2008; the library/daily
-adapter defaults to 2005. Neither date is selected here as a single production
-start. Initial dates, allocation rules, HMM/GMM evaluation, production retries
-and publication rollout remain separate decisions.
+Downstream callers may start ingestion at a different date than the library
+default of 2005; neither date is prescribed as a universal production start.
+Initial dates, allocation rules, and model selection remain caller decisions.

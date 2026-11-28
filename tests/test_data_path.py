@@ -17,7 +17,7 @@ import pytest
 
 from regimelab.data import fetcher
 from regimelab.data.fetcher import load_aligned_panel
-from regimelab.data.providers import resolve_provider
+from regimelab.data.providers import PriceProvider, resolve_provider
 from regimelab.pipeline import PipelineResult
 from regimelab.settings import Settings
 
@@ -41,17 +41,17 @@ def test_pipeline_panel_equals_load_aligned_panel(
 class _CountingProvider:
     """Protocol-conforming wrapper that counts provider ``fetch`` calls."""
 
-    def __init__(self, inner: object) -> None:
+    def __init__(self, inner: PriceProvider) -> None:
         self._inner = inner
         self.calls = 0
 
     @property
     def name(self) -> str:
-        return self._inner.name  # type: ignore[attr-defined]
+        return self._inner.name
 
     @property
     def is_point_in_time(self) -> bool:
-        return self._inner.is_point_in_time  # type: ignore[attr-defined]
+        return self._inner.is_point_in_time
 
     def fetch(
         self,
@@ -60,7 +60,7 @@ class _CountingProvider:
         end: dt.date | None = None,
     ) -> pd.DataFrame:
         self.calls += 1
-        return self._inner.fetch(symbols, start, end)  # type: ignore[attr-defined]
+        return self._inner.fetch(symbols, start, end)
 
 
 def test_force_refresh_bypasses_the_panel_cache(

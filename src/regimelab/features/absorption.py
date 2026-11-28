@@ -62,6 +62,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "absorption_delta_series",
+    "absorption_features",
     "absorption_ratio_series",
     "leading_eigenvector_count",
 ]

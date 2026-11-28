@@ -9,7 +9,7 @@ from regimelab.settings import BacktestSettings, DataSettings, Settings
 
 def make_settings(*, capital: float = 1000.0, cost: float = 0.0, rate: float = 0.0) -> Settings:
     return Settings(
-        _env_file=None,
+        _env_file=None,  # type: ignore[call-arg]
         data=DataSettings(provider="synthetic", risk_assets=("SPY", "GLD")),
         backtest=BacktestSettings(
             regime_weights={},

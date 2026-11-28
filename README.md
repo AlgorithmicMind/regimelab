@@ -58,14 +58,14 @@ Tagged wheels and source archives are also available on [GitHub Releases](https:
 #### Current Market Regime Detection (3 lines)
 
 ```python
-from regimelab import Settings
 from regimelab.pipeline import run_single_asof
+from regimelab.settings import DataSettings, Settings
 
 # Run point-in-time regime inference for any historical or current date.
 # refit_policy="walkforward" (the default) reproduces the exact posterior the
 # walk-forward backtest produced for that date — the live signal is the
 # track record. Pass refit_policy="daily" to refit through the as-of date.
-settings = Settings(data={"provider": "yfinance"})
+settings = Settings(data=DataSettings(provider="yfinance"))
 payload = run_single_asof(settings, asof="2024-12-31")
 
 print(f"Detected Regime: {payload.regime.value}")
@@ -93,11 +93,11 @@ alone does not establish freshness.
 #### Extract Causal Systemic Risk Features
 
 ```python
-from regimelab import Settings
 from regimelab.data.fetcher import load_aligned_panel
 from regimelab.features import build_feature_matrix
+from regimelab.settings import DataSettings, Settings
 
-settings = Settings(data={"provider": "yfinance"})
+settings = Settings(data=DataSettings(provider="yfinance"))
 panel = load_aligned_panel(settings)
 features = build_feature_matrix(panel, settings)
 
@@ -108,13 +108,13 @@ print(features[["absorption_ratio", "absorption_delta", "vix_term_spread", "brea
 #### Walk-Forward Backtesting Engine
 
 ```python
-from regimelab import Settings
 from regimelab.pipeline import run_pipeline
+from regimelab.settings import BacktestSettings, DataSettings, ModelSettings, Settings
 
 settings = Settings(
-    data={"provider": "synthetic"}, # Fully offline, reproducible dataset
-    model={"classifier": "hmm", "n_states": 4},
-    backtest={"transaction_cost_bps": 5.0, "confidence_floor": 0.5},
+    data=DataSettings(provider="synthetic"),  # Fully offline, reproducible dataset
+    model=ModelSettings(classifier="hmm", n_states=4),
+    backtest=BacktestSettings(transaction_cost_bps=5.0, confidence_floor=0.5),
 )
 
 result = run_pipeline(settings, command="backtest_run")
@@ -158,8 +158,8 @@ earns only the subsequent move from 103 to 104, not the overnight gap:
 
 ```python
 import pandas as pd
-from regimelab import Settings
 from regimelab.backtest import simulate_next_open
+from regimelab.settings import BacktestSettings, DataSettings, Settings
 
 dates = pd.date_range("2024-01-02", periods=3)
 closes = pd.DataFrame({"SPY": [100.0, 104.0, 104.0]}, index=dates)
@@ -169,10 +169,13 @@ sessions = pd.DataFrame({
     "market_close": (dates + pd.Timedelta(hours=16)).tz_localize("America/New_York"),
 }, index=dates)
 settings = Settings(
-    _env_file=None,
-    data={"risk_assets": ("SPY",)},
-    backtest={"regime_weights": {}, "initial_capital": 1000.0,
-              "transaction_cost_bps": 0.0, "risk_free_rate": 0.0},
+    data=DataSettings(risk_assets=("SPY",)),
+    backtest=BacktestSettings(
+        regime_weights={},
+        initial_capital=1000.0,
+        transaction_cost_bps=0.0,
+        risk_free_rate=0.0,
+    ),
 )
 targets = pd.DataFrame({"SPY": [1.0]}, index=dates[:1])
 result = simulate_next_open(
@@ -182,14 +185,12 @@ print(result.net_returns.iloc[0])  # 1 / 103, approximately 0.00970874
 print(result.to_frame())          # units, cash, fees, timing and opening/closing weights
 ```
 
-The 0.5.0 release candidate adds `rebalance_policy="each_instruction"`, which
+Version 0.5.0 adds `rebalance_policy="each_instruction"`, which
 requests restoration at each newly eligible decision, including an identical
 vector. A forward-carried decision is not a new request; already-matching
 exposure generates no fills or fees. `target_change` remains the default and
 the benchmark remains buy-and-hold. `result.rebalance_policy` records the
-resolved choice; the existing `to_frame()` columns are unchanged. This keyword
-is not part of the published 0.4.0 package. Publication of 0.5.0 remains a
-manual maintainer action; see the execution specification for its contract.
+resolved choice; the existing `to_frame()` columns are unchanged. See [the execution specification](docs/next_open_execution.md) for its contract.
 
 Without `published_at`, availability at the decision close is an explicit
 research assumption. Supply actual timezone-aware publication timestamps for
@@ -310,12 +311,32 @@ uv run ruff check .
 
 ---
 
+## 🔒 Security Model & Threat Boundaries
+
+RegimeLab applies defense-in-depth across local persistence and external ingestion: `.npz` model bundles deserialize strictly with `allow_pickle=False` and bounded archive sizes, artifact stores and Parquet/cache paths reject symlinks and path traversal while redacting home paths, official volatility feeds enforce HTTPS-only transfers and fail-closed TLS verification, TOML configs block injection keys and non-finite numbers, and HTML reports escape dynamic telemetry and embed Plotly offline by default.
+
+> **Threat boundary:** RegimeLab is a research and backtesting engine, not a live order-execution gateway or financial advisory service. Upstream market-data feeds must be validated independently before production capital allocation.
+
+See [SECURITY.md](SECURITY.md) for supported versions, security guarantees, and private vulnerability reporting instructions.
+
+---
+
 ## Documentation
 
 - [Architecture and methodology](docs/architecture.md)
 - [Next-open execution contract](docs/next_open_execution.md)
+- [Security policy](SECURITY.md)
 - [Changelog and migration notes](CHANGELOG.md)
 - [Release notes and downloads](https://github.com/AlgorithmicMind/regimelab/releases)
+
+---
+
+## 🤝 Contact & Custom Deployments
+
+For institutional integrations, custom quantitative pipelines, or support:
+
+- [Open a GitHub issue](https://github.com/AlgorithmicMind/regimelab/issues)
+- [Connect on LinkedIn](https://www.linkedin.com/in/pedro-castejon-jodar/)
 
 ---
 

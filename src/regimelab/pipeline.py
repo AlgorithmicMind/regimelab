@@ -45,7 +45,13 @@ if TYPE_CHECKING:
     from regimelab.models.base import FittedRegime
     from regimelab.settings import Settings
 
-__all__ = ["PipelineResult", "RunCommand", "latest_telemetry", "run_pipeline"]
+__all__ = [
+    "PipelineResult",
+    "RunCommand",
+    "latest_telemetry",
+    "run_pipeline",
+    "run_single_asof",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,6 +330,7 @@ def run_single_asof(
     fitted: FittedRegime | None = None,
     refit_policy: Literal["walkforward", "daily"] = "walkforward",
     force_refresh: bool = False,
+    persist_manifest: bool = True,
 ) -> TelemetryPayload:
     """Produce a telemetry payload for a specific historical as-of date.
 
@@ -395,15 +402,15 @@ def run_single_asof(
     if regime in settings.backtest.regime_weights:
         target_weights = AllocationWeights(weights=settings.backtest.regime_weights[regime])
 
-    manifest = RunManifest.capture(
-        command=command,
-        settings=settings,
-        asof=asof,
-        input_digest=digest_frame(panel.close()),
-    )
-    store = RunStore(settings.artifacts_dir, manifest)
-    store.write_manifest()
-    store.write_json(manifest, "manifest")
+    if persist_manifest:
+        manifest = RunManifest.capture(
+            command=command,
+            settings=settings,
+            asof=asof,
+            input_digest=digest_frame(panel.close()),
+        )
+        store = RunStore(settings.artifacts_dir, manifest)
+        store.write_manifest()
 
     return TelemetryPayload(
         asof=asof,

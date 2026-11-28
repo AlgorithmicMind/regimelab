@@ -21,6 +21,8 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -111,11 +113,21 @@ class PanelFetcher:
         if not ordered:
             msg = "no symbols requested"
             raise ProviderError(msg)
+        bad_symbols = [s for s in ordered if _COLUMN_SEPARATOR in s]
+        if bad_symbols:
+            msg = f"symbols cannot contain unit separator: {bad_symbols}"
+            raise ValueError(msg)
 
         entry = self._entry_for(ordered, start, end)
 
         if not force_refresh:
-            cached = self._read_cache(entry, closed=end is not None)
+            cached = self._read_cache(
+                entry,
+                closed=end is not None,
+                symbols=ordered,
+                start=start,
+                end=end,
+            )
             if cached is not None:
                 _LOGGER.debug("panel cache hit: %s", entry.panel_path.name)
                 return cached
@@ -148,41 +160,80 @@ class PanelFetcher:
             },
             sort_keys=True,
         )
-        key = hashlib.sha256(payload.encode()).hexdigest()[:16]
+        key = hashlib.sha256(payload.encode()).hexdigest()[:32]
         return _CacheEntry(
             panel_path=self._cache_dir / f"{key}.parquet",
             meta_path=self._cache_dir / f"{key}.json",
         )
 
-    def _read_cache(self, entry: _CacheEntry, *, closed: bool) -> pd.DataFrame | None:
-        """Read a cached panel, or ``None`` if absent, stale or unreadable."""
-        if not (entry.panel_path.is_file() and entry.meta_path.is_file()):
-            return None
-
+    def _load_cache_metadata(
+        self,
+        entry: _CacheEntry,
+        *,
+        symbols: tuple[str, ...] | None,
+        start: dt.date | None,
+        end: dt.date | None,
+    ) -> dt.datetime | None:
+        """Load and validate cache metadata, returning ``fetched_at`` or ``None``."""
         try:
             meta = json.loads(entry.meta_path.read_text(encoding="utf-8"))
-            fetched_at = dt.datetime.fromisoformat(meta["fetched_at"])
-        except (OSError, ValueError, KeyError):
+            if not isinstance(meta, dict):
+                _LOGGER.warning("discarding unreadable cache metadata: %s", entry.meta_path)
+                return None
+            fetched_at = dt.datetime.fromisoformat(str(meta["fetched_at"]))
+            if fetched_at.tzinfo is None:
+                _LOGGER.warning("discarding naive cache timestamp: %s", entry.meta_path)
+                return None
+            if symbols is not None and (
+                meta.get("provider") != self._provider.name
+                or meta.get("symbols") != list(symbols)
+                or (start is not None and meta.get("start") != start.isoformat())
+                or meta.get("end") != (end.isoformat() if end else None)
+            ):
+                _LOGGER.warning("discarding mismatched cache metadata: %s", entry.meta_path)
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
             _LOGGER.warning("discarding unreadable cache metadata: %s", entry.meta_path)
+            return None
+        return fetched_at
+
+    def _read_cache(
+        self,
+        entry: _CacheEntry,
+        *,
+        closed: bool,
+        symbols: tuple[str, ...] | None = None,
+        start: dt.date | None = None,
+        end: dt.date | None = None,
+    ) -> pd.DataFrame | None:
+        """Read a cached panel, or ``None`` if absent, stale or unreadable."""
+        if (
+            self._ttl.total_seconds() == 0
+            or entry.panel_path.is_symlink()
+            or entry.meta_path.is_symlink()
+            or not (entry.panel_path.is_file() and entry.meta_path.is_file())
+        ):
+            return None
+
+        fetched_at = self._load_cache_metadata(
+            entry,
+            symbols=symbols,
+            start=start,
+            end=end,
+        )
+        if fetched_at is None:
             return None
 
         # A closed historical range cannot change; only open-ended requests expire.
-        if not closed:
-            age = dt.datetime.now(dt.UTC) - fetched_at
-            if self._ttl.total_seconds() == 0 or age > self._ttl:
-                return None
+        if not closed and (dt.datetime.now(dt.UTC) - fetched_at) > self._ttl:
+            return None
 
         try:
             stored = pd.read_parquet(entry.panel_path)
-        except (OSError, ValueError):
-            _LOGGER.warning("discarding unreadable cached panel: %s", entry.panel_path)
-            return None
-
-        panel = _unflatten_columns(stored)
-        try:
+            panel = _unflatten_columns(stored)
             validate_panel(panel)
-        except ValueError:
-            _LOGGER.warning("discarding malformed cached panel: %s", entry.panel_path)
+        except (OSError, ValueError, TypeError):
+            _LOGGER.warning("discarding unreadable or malformed cached panel: %s", entry.panel_path)
             return None
         return panel
 
@@ -195,11 +246,18 @@ class PanelFetcher:
         start: dt.date,
         end: dt.date | None,
     ) -> None:
-        """Persist a panel and its metadata, tolerating a read-only cache dir."""
+        """Persist a panel and its metadata atomically, tolerating a read-only cache dir."""
+        if entry.panel_path.is_symlink() or entry.meta_path.is_symlink():
+            _LOGGER.warning("refusing to overwrite symlinked cache entry: %s", entry.panel_path)
+            return
+
+        token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        tmp_panel = self._cache_dir / f".{entry.panel_path.stem}.{token}.tmp.parquet"
+        tmp_meta = self._cache_dir / f".{entry.meta_path.stem}.{token}.tmp.json"
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             _flatten_columns(panel).to_parquet(
-                entry.panel_path,
+                tmp_panel,
                 index=True,
                 compression="zstd",
             )
@@ -212,8 +270,12 @@ class PanelFetcher:
                 "fetched_at": dt.datetime.now(dt.UTC).isoformat(),
                 "rows": len(panel),
             }
-            entry.meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            os.replace(tmp_panel, entry.panel_path)
+            os.replace(tmp_meta, entry.meta_path)
         except OSError as exc:
+            tmp_panel.unlink(missing_ok=True)
+            tmp_meta.unlink(missing_ok=True)
             # A cache is an optimisation. Losing it must never fail a run.
             _LOGGER.warning("could not write panel cache: %s", exc)
 

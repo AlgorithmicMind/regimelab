@@ -33,6 +33,7 @@ import pandas as pd
 __all__ = [
     "breadth_features",
     "breadth_momentum_series",
+    "breadth_thrust",
     "percent_above_sma",
 ]
 

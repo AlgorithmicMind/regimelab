@@ -136,7 +136,9 @@ class AlignedPanel:
     def calendar(self) -> pd.DatetimeIndex:
         """The master trading calendar."""
         index = self.panel.index
-        assert isinstance(index, pd.DatetimeIndex)
+        if not isinstance(index, pd.DatetimeIndex):
+            msg = f"expected DatetimeIndex, got {type(index).__name__}"
+            raise TypeError(msg)
         return index
 
     @property
@@ -198,7 +200,10 @@ class AlignedPanel:
         bias the first volatility window downwards.
         """
         prices = self.close(symbols)
-        log_prices = cast(pd.DataFrame, np.log(prices.astype(float)))
+        log_prices = cast(
+            pd.DataFrame,
+            np.log(prices.astype(float).where(lambda frame: frame > 0.0)),
+        )
         return log_prices.diff().iloc[1:]
 
     def asof(self, asof: dt.date | pd.Timestamp) -> AlignedPanel:

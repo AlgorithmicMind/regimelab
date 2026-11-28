@@ -47,6 +47,7 @@ __all__ = [
     "parkinson_volatility",
     "trailing_log_return",
     "vix_term_spread",
+    "volatility_features",
 ]
 
 # 1 / (4 ln 2), the Parkinson normalisation constant.
@@ -162,7 +163,10 @@ def close_to_close_volatility(
     and beat it on variance. When they disagree systematically, the high/low data
     is suspect.
     """
-    log_returns = cast(pd.Series, np.log(require_series(close, "close"))).diff()
+    log_returns = cast(
+        pd.Series,
+        np.log(require_series(close, "close").where(lambda s: s > 0.0)),
+    ).diff()
     daily = log_returns.rolling(window, min_periods=window).std(ddof=1)
     return (daily * annualisation_factor(trading_days)).rename("close_to_close_vol")
 

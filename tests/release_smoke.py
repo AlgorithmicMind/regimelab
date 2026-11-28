@@ -47,7 +47,7 @@ def main() -> None:  # noqa: PLR0915
         index=dates,
     )
     settings = Settings(
-        _env_file=None,
+        _env_file=None,  # type: ignore[call-arg]
         data=DataSettings(provider="synthetic", risk_assets=("SPY", "GLD")),
         backtest=BacktestSettings(
             regime_weights={},

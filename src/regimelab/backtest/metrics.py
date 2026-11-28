@@ -235,7 +235,12 @@ def compute_metrics(
     total_return = float(equity.iloc[-1] - 1.0)
 
     years = n / trading_days
-    cagr = float((1.0 + total_return) ** (1.0 / years) - 1.0) if years > 0 else 0.0
+    if years <= 0:
+        cagr = 0.0
+    elif 1.0 + total_return <= 0.0:
+        cagr = -1.0
+    else:
+        cagr = float((1.0 + total_return) ** (1.0 / years) - 1.0)
 
     daily_vol = float(values.std(ddof=1)) if n > 1 else 0.0
     annual_vol = daily_vol * np.sqrt(trading_days)

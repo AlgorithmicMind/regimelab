@@ -69,7 +69,7 @@ build-backend = "hatchling.build"
 packages = ["src/regimelab"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/regimelab", "tests", "docs", "README.md", "CHANGELOG.md", "uv.lock", "LICENSE"]
+include = ["src/regimelab", "tests", "docs", "README.md", "CHANGELOG.md", "SECURITY.md", "uv.lock", "LICENSE"]
 
 [tool.ruff]
 line-length = 100
@@ -98,6 +98,7 @@ select = [
     "NPY",         # numpy-specific
     "PERF",        # perflint
     "RUF",         # ruff-specific
+    "S",           # flake8-bandit security rules
 ]
 ignore = [
     "PLR0913",     # quant functions legitimately take many parameters
@@ -106,7 +107,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["ARG", "PLR2004"]
+"tests/**" = ["ARG", "PLR2004", "S101", "S603"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"

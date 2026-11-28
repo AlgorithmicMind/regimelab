@@ -17,7 +17,9 @@ Resolution order (highest precedence first):
 
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -49,11 +51,21 @@ __all__ = [
 
 ProviderName = Literal["parquet", "synthetic", "yfinance"]
 
+_TOML_OVERRIDE: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "_TOML_OVERRIDE",
+    default=None,
+)
+
 
 class _Section(BaseModel):
     """Base for configuration sections."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", validate_assignment=True)
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        validate_assignment=True,
+        allow_inf_nan=False,
+    )
 
 
 class DataSettings(_Section):
@@ -364,6 +376,7 @@ class Settings(BaseSettings):
         extra="ignore",
         frozen=True,
         validate_assignment=True,
+        allow_inf_nan=False,
     )
 
     data: DataSettings = Field(default_factory=DataSettings)
@@ -375,6 +388,27 @@ class Settings(BaseSettings):
     """Where run manifests, telemetry and reports are written."""
 
     @classmethod
+    def from_toml(cls, path: Path | str) -> Self:
+        """Load settings from an explicit TOML file while preserving ``ENV > TOML`` precedence."""
+        toml_path = Path(path)
+        if not toml_path.is_file():
+            msg = f"config file not found: {toml_path}"
+            raise FileNotFoundError(msg)
+        with toml_path.open("rb") as fh:
+            raw = tomllib.load(fh)
+        unknown = [key for key in raw if key.startswith("_") or key not in cls.model_fields]
+        if unknown:
+            msg = (
+                f"unknown or disallowed top-level config keys in {toml_path}: {sorted(unknown)}"
+            )
+            raise ValueError(msg)
+        token = _TOML_OVERRIDE.set(toml_path)
+        try:
+            return cls()
+        finally:
+            _TOML_OVERRIDE.reset(token)
+
+    @classmethod
     def settings_customise_sources(
         cls,
         settings_cls: type[BaseSettings],
@@ -384,11 +418,17 @@ class Settings(BaseSettings):
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Insert the TOML source below the environment sources."""
+        toml_override = _TOML_OVERRIDE.get()
+        toml_source = (
+            TomlConfigSettingsSource(settings_cls, toml_file=toml_override)
+            if toml_override is not None
+            else TomlConfigSettingsSource(settings_cls)
+        )
         return (
             init_settings,
             env_settings,
             dotenv_settings,
-            TomlConfigSettingsSource(settings_cls),
+            toml_source,
             file_secret_settings,
         )
 

@@ -27,7 +27,7 @@ signal for a single date without reimplementing any of it.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -130,6 +130,21 @@ class WalkForwardResult:
         return self.posterior_at(asof)[0]
 
 
+def _complete_rows(features: pd.DataFrame, model_features: Sequence[str]) -> pd.DataFrame:
+    """Drop rows missing any model feature or any active diagnostic column.
+
+    An all-NaN diagnostic column (such as ``defensive_correlation`` when the
+    benchmark is omitted from ``correlation_assets``) must not blank out the
+    entire feature matrix.
+    """
+    required = [
+        col
+        for col in features.columns
+        if col in model_features or bool(features[col].notna().any())
+    ]
+    return features.dropna(subset=required, how="any") if required else features.dropna(how="any")
+
+
 def refit_schedule(features: pd.DataFrame, settings: Settings) -> list[pd.Timestamp]:
     """Scheduled training-window end dates for each fold.
 
@@ -139,7 +154,7 @@ def refit_schedule(features: pd.DataFrame, settings: Settings) -> list[pd.Timest
     prefix-stable: truncating ``features`` and recomputing yields the same
     dates up to the truncation point.
     """
-    full = features.dropna(how="any")
+    full = _complete_rows(features, settings.model.features)
     if len(full) < settings.model.min_train_observations:
         msg = (
             f"feature matrix has only {len(full)} complete rows, "
@@ -160,7 +175,7 @@ def _refit_dates(features: pd.DataFrame, settings: Settings) -> list[pd.Timestam
     :func:`refit_schedule`.
     """
     starts = refit_schedule(features, settings)
-    full = features.dropna(how="any")
+    full = _complete_rows(features, settings.model.features)
 
     # Always include the final observation so the last fold reaches the end
     # of the sample.
@@ -196,7 +211,7 @@ def oos_train_end(
     if eligible:
         return eligible[-1]
 
-    full = features.dropna(how="any")
+    full = _complete_rows(features, settings.model.features)
     first_refit = (
         full.index[settings.model.min_train_observations - 1]
         if len(full) >= settings.model.min_train_observations
@@ -220,7 +235,7 @@ def filter_frozen(
     are complete while a diagnostic column is NaN would otherwise change the
     filtered path.
     """
-    full = features.dropna(how="any")
+    full = _complete_rows(features, fit.standardiser.columns)
     if full.empty:
         msg = "feature matrix has no complete rows"
         raise InsufficientDataError(msg)
@@ -262,7 +277,7 @@ def run_walk_forward(
     reference_returns = panel.log_returns([benchmark])[benchmark]
     model = build_classifier(settings.model)
 
-    full = features.dropna(how="any")
+    full = _complete_rows(features, settings.model.features)
     refit_dates = _refit_dates(features, settings)
 
     if len(refit_dates) < 2:
@@ -311,7 +326,10 @@ def run_walk_forward(
                 train_end=train_end.date(),
                 test_start=probs.index[0].date(),
                 test_end=test_end.date(),
-                n_train=features.loc[train_start:train_end].dropna(how="any").shape[0],
+                n_train=_complete_rows(
+                    features.loc[train_start:train_end],
+                    settings.model.features,
+                ).shape[0],
                 n_test=probs.shape[0],
                 model=fit.metadata,
                 assignment=fit.assignment.describe(),

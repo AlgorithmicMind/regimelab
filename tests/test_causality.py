@@ -1,7 +1,7 @@
 """Causality and point-in-time property tests.
 
 These tests exercise the most critical contract in the repository: at no point
-coderesting: a trading decision depend on information not yet available.
+may a trading decision depend on information not yet available.
 """
 
 from __future__ import annotations

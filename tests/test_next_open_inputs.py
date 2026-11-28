@@ -109,10 +109,15 @@ def test_finite_but_unobserved_prices_are_not_usable(mark: str) -> None:
     target = pd.DataFrame({"SPY": [1.0]}, index=prices.index[:1])
     observed = pd.DataFrame(True, index=prices.index, columns=prices.columns)
     observed.loc[prices.index[1], "SPY"] = False
-    masks = {f"{mark}_observed": observed}
     with pytest.raises(ValueError, match="unobserved"):
         simulate_next_open(
-            prices, target, make_settings(), open_prices=opens, sessions=sessions, **masks
+            prices,
+            target,
+            make_settings(),
+            open_prices=opens,
+            sessions=sessions,
+            open_observed=observed if mark == "open" else None,
+            close_observed=observed if mark == "close" else None,
         )
 
 
@@ -187,12 +192,13 @@ def test_bookkeeping_tolerance_is_normalized_without_leverage() -> None:
 def test_ambiguous_price_indexes_are_rejected(kind: str) -> None:
     prices, opens, sessions = market(4)
     index = prices.index
+    assert isinstance(index, pd.DatetimeIndex)
     if kind == "duplicate":
         changed = pd.DatetimeIndex([index[0], index[0], index[2], index[3]])
     elif kind == "unsorted":
-        changed = index[::-1]
+        changed = pd.DatetimeIndex(index[::-1])
     elif kind == "intraday":
-        changed = index + pd.Timedelta(minutes=1)
+        changed = pd.DatetimeIndex(index + pd.Timedelta(minutes=1))
     else:
         changed = index.tz_localize("UTC")
     prices.index = changed

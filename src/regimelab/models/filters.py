@@ -235,10 +235,17 @@ def forward_filter(
     if prior.shape != (n_states,):
         msg = f"initial distribution must have shape ({n_states},), got {prior.shape}"
         raise ValueError(msg)
+    if not np.isfinite(prior).all() or np.any(prior < 0.0):
+        msg = "initial distribution must be finite and non-negative"
+        raise ValueError(msg)
+    prior_total = float(prior.sum())
+    if not np.isfinite(prior_total) or prior_total <= 0.0:
+        msg = "initial distribution must have strictly positive total mass"
+        raise ValueError(msg)
 
     with np.errstate(divide="ignore"):
         log_transition = np.log(np.clip(transition, 1e-300, None))
-        log_prior = np.log(np.clip(prior / prior.sum(), 1e-300, None))
+        log_prior = np.log(np.clip(prior / prior_total, 1e-300, None))
 
     filtered = np.empty((n_obs, n_states), dtype="float64")
     predicted = np.empty((n_obs, n_states), dtype="float64")

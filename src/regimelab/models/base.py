@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import uuid
+import zipfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,7 +47,7 @@ from regimelab.models.types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from regimelab.settings import ModelSettings
 
@@ -62,6 +65,91 @@ __all__ = [
 # effectively constant over the window and dividing by it manufactures enormous
 # spurious values out of numerical noise.
 _MIN_SCALE = 1e-12
+_MAX_BUNDLE_METADATA_BYTES = 10 * 1024 * 1024
+_MAX_BUNDLE_ARRAY_BYTES = 200 * 1024 * 1024
+
+
+def _validated_float_array(raw: object, name: str, *, allow_empty: bool = False) -> np.ndarray:
+    """Convert ``raw`` to a finite float64 ndarray, rejecting object/non-numeric data."""
+    arr = np.asarray(raw)
+    if not np.issubdtype(arr.dtype, np.number):
+        msg = f"bundle array {name!r} must be numeric, got dtype {arr.dtype}"
+        raise ValueError(msg)
+    out = arr.astype("float64", copy=False)
+    if out.size == 0 and not allow_empty:
+        msg = f"bundle array {name!r} must not be empty"
+        raise ValueError(msg)
+    if out.size > 0 and not np.isfinite(out).all():
+        msg = f"bundle array {name!r} contains non-finite values"
+        raise ValueError(msg)
+    return out
+
+
+def _extract_bundle_arrays(
+    arrays: Mapping[str, Any],
+    *,
+    n_states: int,
+    n_features: int,
+) -> tuple[EmissionParameters, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
+    """Validate and unpack numerical arrays from a model bundle."""
+    for required_key in (
+        "emission_means",
+        "emission_covariances",
+        "standardiser_centre",
+        "standardiser_scale",
+    ):
+        if required_key not in arrays:
+            msg = f"missing required bundle array: {required_key!r}"
+            raise ValueError(msg)
+
+    means = _validated_float_array(arrays["emission_means"], "emission_means")
+    covariances = _validated_float_array(arrays["emission_covariances"], "emission_covariances")
+    centre = _validated_float_array(arrays["standardiser_centre"], "standardiser_centre")
+    scale = _validated_float_array(arrays["standardiser_scale"], "standardiser_scale")
+
+    if means.shape != (n_states, n_features):
+        msg = f"emission_means shape {means.shape} != expected {(n_states, n_features)}"
+        raise ValueError(msg)
+    if covariances.shape != (n_states, n_features, n_features):
+        msg = (
+            f"emission_covariances shape {covariances.shape} != expected "
+            f"{(n_states, n_features, n_features)}"
+        )
+        raise ValueError(msg)
+    if centre.shape != (n_features,):
+        msg = f"standardiser_centre shape {centre.shape} != expected {(n_features,)}"
+        raise ValueError(msg)
+    if scale.shape != (n_features,) or not np.all(scale > 0.0):
+        msg = "standardiser_scale must have shape (n_features,) with strictly positive values"
+        raise ValueError(msg)
+
+    raw_transition = arrays.get("transition")
+    transition: np.ndarray | None = None
+    if raw_transition is not None:
+        transition = _validated_float_array(raw_transition, "transition")
+        if transition.shape != (n_states, n_states):
+            msg = f"transition shape {transition.shape} != expected {(n_states, n_states)}"
+            raise ValueError(msg)
+        if np.any(transition < 0.0) or not np.allclose(transition.sum(axis=1), 1.0, atol=1e-4):
+            msg = "transition matrix must be non-negative and row-stochastic"
+            raise ValueError(msg)
+
+    raw_posteriors = arrays.get("posteriors")
+    if raw_posteriors is None:
+        posteriors = np.empty((0, n_states), dtype="float64")
+    else:
+        posteriors = _validated_float_array(raw_posteriors, "posteriors", allow_empty=True)
+        if posteriors.ndim != 2 or posteriors.shape[1] != n_states:
+            msg = f"posteriors shape {posteriors.shape} incompatible with {n_states} states"
+            raise ValueError(msg)
+
+    return (
+        EmissionParameters(means=means, covariances=covariances),
+        centre,
+        scale,
+        transition,
+        posteriors,
+    )
 
 
 class InsufficientDataError(ValueError):
@@ -455,29 +543,31 @@ class FittedRegime:
         arrays = bundle["arrays"]
         meta = bundle["metadata"]
 
-        emission = EmissionParameters(
-            means=arrays["emission_means"],
-            covariances=arrays["emission_covariances"],
-        )
-        transition = arrays.get("transition")
-        posteriors = arrays.get("posteriors")
-        if posteriors is None:
-            # Reconstruct a placeholder if the bundle omitted training posteriors.
-            n_states = emission.means.shape[0]
-            posteriors = np.empty((0, n_states), dtype="float64")
+        metadata = ModelMetadata.model_validate(meta["metadata"])
+        columns = tuple(str(c) for c in meta["standardiser"]["columns"])
+        n_states = metadata.n_states
+        n_features = len(columns)
+        if n_features == 0:
+            msg = "standardiser columns must not be empty"
+            raise ValueError(msg)
 
+        emission, centre, scale, transition, posteriors = _extract_bundle_arrays(
+            arrays,
+            n_states=n_states,
+            n_features=n_features,
+        )
         estimate = StateEstimate(
             posteriors=posteriors,
             emission=emission,
             transition=transition,
-            log_likelihood=meta["estimate"]["log_likelihood"],
-            converged=meta["estimate"]["converged"],
+            log_likelihood=float(meta["estimate"]["log_likelihood"]),
+            converged=bool(meta["estimate"]["converged"]),
         )
 
         standardiser = CausalStandardiser(
-            columns=tuple(meta["standardiser"]["columns"]),
-            centre=arrays["standardiser_centre"],
-            scale=arrays["standardiser_scale"],
+            columns=columns,
+            centre=centre,
+            scale=scale,
         )
 
         statistics = tuple(
@@ -492,19 +582,22 @@ class FittedRegime:
             for stat in meta["assignment"]["statistics"]
         )
 
+        mapping = {
+            int(state): MarketRegime(regime)
+            for state, regime in meta["assignment"]["mapping"].items()
+        }
+        if set(mapping) != set(range(n_states)):
+            msg = f"assignment mapping keys {sorted(mapping)} do not match 0..{n_states - 1}"
+            raise ValueError(msg)
+
         assignment = LabelAssignment(
-            mapping={
-                int(state): MarketRegime(regime)
-                for state, regime in meta["assignment"]["mapping"].items()
-            },
+            mapping=mapping,
             statistics=statistics,
             method=RankingMethod(meta["assignment"]["method"]),
         )
 
-        metadata = ModelMetadata.model_validate(meta["metadata"])
-
         return cls(
-            classifier=meta["classifier"],
+            classifier=str(meta["classifier"]),
             estimate=estimate,
             assignment=assignment,
             standardiser=standardiser,
@@ -523,11 +616,23 @@ class FittedRegime:
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         bundle = self.to_bundle()
-        np.savez_compressed(path / "arrays.npz", **bundle["arrays"])
-        (path / "metadata.json").write_text(
-            json.dumps(bundle["metadata"], indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+
+        token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        tmp_npz = path / f".arrays.{token}.tmp.npz"
+        tmp_meta = path / f".metadata.{token}.tmp.json"
+        try:
+            with tmp_npz.open("wb") as fh:
+                np.savez_compressed(fh, **bundle["arrays"])
+            tmp_meta.write_text(
+                json.dumps(bundle["metadata"], indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+            os.replace(tmp_npz, path / "arrays.npz")
+            os.replace(tmp_meta, path / "metadata.json")
+        except BaseException:
+            tmp_npz.unlink(missing_ok=True)
+            tmp_meta.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path | str) -> Self:
@@ -537,9 +642,36 @@ class FittedRegime:
         to a bundle directory containing ``arrays.npz`` and ``metadata.json``.
         """
         path = Path(path)
-        arrays = np.load(path / "arrays.npz")
-        metadata = json.loads((path / "metadata.json").read_text(encoding="utf-8"))
-        return cls.from_bundle({"arrays": dict(arrays), "metadata": metadata})
+        if not path.is_dir():
+            msg = f"bundle directory not found: {path}"
+            raise FileNotFoundError(msg)
+
+        npz_path = path / "arrays.npz"
+        meta_path = path / "metadata.json"
+        if npz_path.is_symlink() or meta_path.is_symlink():
+            msg = f"refusing to load symlinked bundle files in {path}"
+            raise ValueError(msg)
+        if not npz_path.is_file() or not meta_path.is_file():
+            msg = f"bundle directory {path} is missing arrays.npz or metadata.json"
+            raise FileNotFoundError(msg)
+        if meta_path.stat().st_size > _MAX_BUNDLE_METADATA_BYTES:
+            msg = f"bundle metadata exceeds {_MAX_BUNDLE_METADATA_BYTES} byte limit"
+            raise ValueError(msg)
+
+        try:
+            with zipfile.ZipFile(npz_path, "r") as zf:
+                total_uncompressed = sum(info.file_size for info in zf.infolist())
+        except zipfile.BadZipFile as exc:
+            msg = f"invalid arrays.npz archive at {npz_path}: {exc}"
+            raise ValueError(msg) from exc
+        if total_uncompressed > _MAX_BUNDLE_ARRAY_BYTES:
+            msg = f"uncompressed arrays.npz exceeds {_MAX_BUNDLE_ARRAY_BYTES} byte limit"
+            raise ValueError(msg)
+
+        with np.load(npz_path, allow_pickle=False) as loaded:
+            arrays = {key: loaded[key].copy() for key in loaded.files}
+        metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+        return cls.from_bundle({"arrays": arrays, "metadata": metadata})
 
 
 class RegimeModel(ABC):

@@ -219,7 +219,9 @@ def test_leading_low_confidence_holds_cash(tmp_path: Path) -> None:
     daily_rf = settings.backtest.risk_free_rate / settings.features.trading_days_per_year
 
     first_confident = confidence.index[confidence >= floor][0]
-    n_cash = prices.index.get_loc(first_confident) + lag
+    first_pos = prices.index.get_loc(first_confident)
+    assert isinstance(first_pos, int)
+    n_cash = first_pos + lag
 
     held = result.held_weights
     assert (held.iloc[:n_cash][CASH_COLUMN] == 1.0).all()

@@ -24,8 +24,11 @@ from __future__ import annotations
 import datetime as dt
 import io
 import logging
-from typing import TYPE_CHECKING, Final, cast
-from urllib.request import Request, urlopen
+import ssl
+from typing import IO, TYPE_CHECKING, Final, cast
+from urllib.error import URLError
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import numpy as np
 import pandas as pd
@@ -40,7 +43,8 @@ from regimelab.data.providers.base import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Callable, Collection, Sequence
+    from http.client import HTTPMessage
 
     from regimelab.data.providers.base import PriceProvider
 
@@ -65,17 +69,44 @@ _VERSION = getattr(regimelab, "__version__", None)
 _USER_AGENT: Final[str] = f"regimelab/{_VERSION}" if _VERSION else "regimelab"
 
 _CBOE_REQUIRED: Final[frozenset[str]] = frozenset({"DATE", "OPEN", "HIGH", "LOW", "CLOSE"})
+_MAX_CSV_BYTES: Final[int] = 20 * 1024 * 1024
+
+
+class _HttpsOnlyRedirectHandler(HTTPRedirectHandler):
+    """Reject HTTP redirects that downgrade or leave the ``https`` scheme."""
+
+    def redirect_request(  # noqa: PLR0917
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> Request | None:
+        if urlparse(newurl).scheme != "https":
+            raise URLError(f"refused non-HTTPS redirect to {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _read_csv(url: str) -> pd.DataFrame:
-    """Download ``url`` and return the raw CSV as a string frame.
+    """Download ``url`` over HTTPS within a bounded size budget.
 
     Values are deliberately left as strings — each source has its own
     missing-value convention, and parsing belongs to ``_parse_*``.
     """
-    request = Request(url, headers={"User-Agent": _USER_AGENT})
-    with urlopen(request, timeout=30) as response:
-        body = response.read()
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        msg = f"refused non-HTTPS or invalid URL: {url!r}"
+        raise ValueError(msg)
+
+    request = Request(url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
+    opener = build_opener(_HttpsOnlyRedirectHandler())
+    with opener.open(request, timeout=30) as response:
+        body = response.read(_MAX_CSV_BYTES + 1)
+    if len(body) > _MAX_CSV_BYTES:
+        msg = f"response from {parsed.netloc} exceeded {_MAX_CSV_BYTES} byte limit"
+        raise ProviderError(msg)
     return pd.read_csv(io.BytesIO(body), dtype=str, keep_default_na=False)
 
 
@@ -86,12 +117,14 @@ def _parse_cboe(raw: pd.DataFrame) -> pd.DataFrame:
         msg = f"CBOE CSV missing required columns: {missing}"
         raise ValueError(msg)
 
+    close = pd.to_numeric(raw["CLOSE"], errors="coerce")
+    close = close.where(np.isfinite(close) & (close > 0.0))
     frame = pd.DataFrame(
         {
             "open": pd.to_numeric(raw["OPEN"], errors="coerce"),
             "high": pd.to_numeric(raw["HIGH"], errors="coerce"),
             "low": pd.to_numeric(raw["LOW"], errors="coerce"),
-            "close": pd.to_numeric(raw["CLOSE"], errors="coerce"),
+            "close": close,
             "volume": np.nan,
         }
     )
@@ -110,17 +143,40 @@ def _parse_fred(raw: pd.DataFrame, series: str) -> pd.DataFrame:
         raise ValueError(msg)
 
     value_column = series if series in raw.columns else str(raw.columns[1])
+    close = pd.to_numeric(raw[value_column], errors="coerce")
+    close = close.where(np.isfinite(close) & (close > 0.0))
     frame = pd.DataFrame(
         {
             "open": np.nan,
             "high": np.nan,
             "low": np.nan,
-            "close": pd.to_numeric(raw[value_column], errors="coerce"),
+            "close": close,
             "volume": np.nan,
         }
     )
     frame.index = pd.DatetimeIndex(pd.to_datetime(raw[raw.columns[0]]))
     return normalise_index(frame.dropna(subset=["close"]))
+
+
+def _fetch_official_frame(
+    url: str,
+    parser: Callable[[pd.DataFrame], pd.DataFrame],
+    label: str,
+) -> pd.DataFrame:
+    """Download and parse an official CSV, propagating TLS errors."""
+    try:
+        return parser(_read_csv(url))
+    except ssl.SSLError as exc:
+        msg = f"TLS verification failed for {label}: {exc}"
+        raise ProviderError(msg) from exc
+    except URLError as exc:
+        if isinstance(exc.reason, ssl.SSLError):
+            msg = f"TLS verification failed for {label}: {exc.reason}"
+            raise ProviderError(msg) from exc
+        _LOGGER.warning("%s unavailable: %s", label, exc)
+    except Exception as exc:  # broad catch: any failure demotes the source
+        _LOGGER.warning("%s unavailable: %s", label, exc)
+    return pd.DataFrame()
 
 
 def _split_panel(panel: pd.DataFrame, symbols: Sequence[str]) -> dict[str, pd.DataFrame]:
@@ -215,17 +271,16 @@ class OfficialVolatilityProvider:
         end: dt.date | None,
     ) -> pd.DataFrame:
         """Merge the sources for one symbol with strict per-date ownership."""
-        cboe = pd.DataFrame()
-        try:
-            cboe = _parse_cboe(_read_csv(_CBOE_URL.format(name=cboe_name)))
-        except Exception as exc:  # broad catch: any failure demotes the source
-            _LOGGER.warning("CBOE %s unavailable: %s", cboe_name, exc)
-
-        fred = pd.DataFrame()
-        try:
-            fred = _parse_fred(_read_csv(_FRED_URL.format(series=fred_series)), fred_series)
-        except Exception as exc:  # broad catch: any failure demotes the source
-            _LOGGER.warning("FRED %s unavailable: %s", fred_series, exc)
+        cboe = _fetch_official_frame(
+            _CBOE_URL.format(name=cboe_name),
+            _parse_cboe,
+            f"CBOE {cboe_name}",
+        )
+        fred = _fetch_official_frame(
+            _FRED_URL.format(series=fred_series),
+            lambda raw: _parse_fred(raw, fred_series),
+            f"FRED {fred_series}",
+        )
 
         if fallback is None:
             fallback = pd.DataFrame()

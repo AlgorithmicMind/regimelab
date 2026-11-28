@@ -16,7 +16,10 @@ import datetime as dt
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -49,18 +52,76 @@ _TRACKED_PACKAGES: Final[tuple[str, ...]] = (
 )
 
 _GIT_TIMEOUT_SECONDS: Final[float] = 5.0
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_WINDOWS_RESERVED = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def _validate_name(value: str, label: str) -> str:
+    """Validate that ``value`` is a plain single-segment filename without traversal."""
+    if (
+        not value
+        or any(ord(c) < 32 for c in value)
+        or value in {".", ".."}
+        or ".." in value
+        or not _SAFE_NAME_RE.fullmatch(value)
+        or value.split(".", maxsplit=1)[0].upper() in _WINDOWS_RESERVED
+    ):
+        msg = f"unsafe {label}: {value!r}"
+        raise ValueError(msg)
+    return value
+
+
+def _safe_child(base: Path, filename: str) -> Path:
+    """Return ``base / filename`` after validating containment inside ``base``."""
+    _validate_name(filename, "filename")
+    resolved_base = base.resolve()
+    target = (resolved_base / filename).resolve()
+    if not target.is_relative_to(resolved_base):
+        msg = f"path {target} escapes directory {resolved_base}"
+        raise ValueError(msg)
+    return target
+
+
+def _redact_home_path(raw_path: str) -> str:
+    """Replace the active user's home directory prefix with ``~``."""
+    home = str(Path.home())
+    if os.name == "nt":
+        if raw_path.lower() == home.lower():
+            return "~"
+        prefix_bs = home.rstrip("\\/") + "\\"
+        prefix_fs = home.rstrip("\\/") + "/"
+        if raw_path.lower().startswith((prefix_bs.lower(), prefix_fs.lower())):
+            return "~/" + raw_path[len(home.rstrip("\\/")) + 1 :].replace("\\", "/")
+    elif raw_path == home or raw_path.startswith(home.rstrip("/") + "/"):
+        return "~" + raw_path[len(home.rstrip("/")) :]
+    return raw_path
 
 
 def _run_git(*args: str) -> str | None:
-    """Run a git command, returning ``None`` if git or the repo is unavailable."""
+    """Run a git command, returning ``None`` if git, repo or checkout is unavailable."""
+    module_path = Path(__file__).resolve()
+    if any(part in ("site-packages", "dist-packages") for part in module_path.parts):
+        return None
+    git_exe = shutil.which("git")
+    if git_exe is None:
+        return None
     try:
-        completed = subprocess.run(
-            ["git", *args],
+        completed = subprocess.run(  # noqa: S603
+            [git_exe, *args],
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=False,
-            cwd=Path(__file__).resolve().parent,
+            cwd=module_path.parent,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -187,11 +248,20 @@ class RunManifest(BaseModel):
         input_digest
             Digest of the input panel, if already computed.
         """
+        settings_payload = settings.model_dump(mode="json")
+        if isinstance(settings_payload.get("artifacts_dir"), str):
+            settings_payload["artifacts_dir"] = _redact_home_path(
+                settings_payload["artifacts_dir"]
+            )
+        data_section = settings_payload.get("data")
+        if isinstance(data_section, dict) and isinstance(data_section.get("cache_dir"), str):
+            data_section["cache_dir"] = _redact_home_path(data_section["cache_dir"])
+
         return cls(
             command=command,
             asof=asof,
             seed=settings.model.seed,
-            settings=settings.model_dump(mode="json"),
+            settings=settings_payload,
             input_digest=input_digest,
         )
 
@@ -215,8 +285,14 @@ class RunStore:
     """
 
     def __init__(self, root: Path, manifest: RunManifest) -> None:
+        run_id = _validate_name(manifest.run_id, "run_id")
         stamp = manifest.created_at.strftime("%Y%m%d-%H%M%S")
-        self._dir = Path(root) / f"{stamp}-{manifest.run_id}"
+        base = Path(root)
+        candidate = base / f"{stamp}-{run_id}"
+        if not candidate.resolve().is_relative_to(base.resolve()):
+            msg = f"run directory {candidate} escapes root {base}"
+            raise ValueError(msg)
+        self._dir = candidate
         self._manifest = manifest
 
     @property
@@ -235,7 +311,7 @@ class RunStore:
 
     def write_manifest(self) -> Path:
         """Persist the run manifest as JSON."""
-        path = self._ensure_dir() / "manifest.json"
+        path = _safe_child(self._ensure_dir(), "manifest.json")
         payload = self._manifest.model_dump(mode="json")
         path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         return path
@@ -247,18 +323,20 @@ class RunStore:
         survive the round trip; a CSV round trip silently changes numerical
         results.
         """
-        path = self._ensure_dir() / f"{name}.parquet"
+        _validate_name(name, "frame name")
+        path = _safe_child(self._ensure_dir(), f"{name}.parquet")
         frame.to_parquet(path, index=True, compression="zstd")
         return path
 
     def write_json(self, payload: BaseModel, name: str) -> Path:
         """Persist a Pydantic model as indented JSON."""
-        path = self._ensure_dir() / f"{name}.json"
+        _validate_name(name, "json name")
+        path = _safe_child(self._ensure_dir(), f"{name}.json")
         path.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
         return path
 
     def write_text(self, content: str, name: str) -> Path:
         """Persist arbitrary text, e.g. a rendered HTML report."""
-        path = self._ensure_dir() / name
+        path = _safe_child(self._ensure_dir(), name)
         path.write_text(content, encoding="utf-8")
         return path

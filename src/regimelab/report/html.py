@@ -7,12 +7,11 @@ can be traced back to a pandas frame or Pydantic model in the code.
 
 from __future__ import annotations
 
-import base64
+import html
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
-import plotly.graph_objects as go
 
 from regimelab.pipeline import latest_telemetry
 
@@ -147,8 +146,14 @@ def _num(value: float | None) -> str:
 class HTMLReport:
     """Build a self-contained HTML report from a pipeline result."""
 
-    def __init__(self, result: PipelineResult) -> None:
+    def __init__(
+        self,
+        result: PipelineResult,
+        *,
+        include_plotlyjs: bool | Literal["cdn"] = True,
+    ) -> None:
         self._result = result
+        self._include_plotlyjs: bool | Literal["cdn"] = include_plotlyjs
 
     @property
     def result(self) -> PipelineResult:
@@ -169,10 +174,12 @@ class HTMLReport:
                 cls = " positive"
             elif positive is False:
                 cls = " negative"
+            safe_label = html.escape(label, quote=True)
+            safe_value = html.escape(value, quote=True)
             return (
                 f'<div class="card">'
-                f'<div class="label">{label}</div>'
-                f'<div class="value{cls}">{value}</div>'
+                f'<div class="label">{safe_label}</div>'
+                f'<div class="value{cls}">{safe_value}</div>'
                 f"</div>"
             )
 
@@ -199,9 +206,10 @@ class HTMLReport:
 
         rows = []
         for _, row in df.iterrows():
+            regime_text = html.escape(str(row["regime"]), quote=True)
             rows.append(
                 f"<tr>"
-                f"<td>{row['regime']}</td>"
+                f"<td>{regime_text}</td>"
                 f"<td>{int(row['sessions'])}</td>"
                 f"<td>{_pct(row['occupancy'])}</td>"
                 f"<td>{_pct(row['ann_return'])}</td>"
@@ -223,10 +231,12 @@ class HTMLReport:
         """Latest feature snapshot table."""
         payload = latest_telemetry(self._result)
         rows = []
-        for name in payload.features.model_fields:
+        for name in type(payload.features).model_fields:
             value = getattr(payload.features, name)
             formatted = _num(value) if isinstance(value, (int, float)) else str(value)
-            rows.append(f"<tr><td>{name}</td><td>{formatted}</td></tr>")
+            safe_name = html.escape(str(name), quote=True)
+            safe_val = html.escape(formatted, quote=True)
+            rows.append(f"<tr><td>{safe_name}</td><td>{safe_val}</td></tr>")
 
         return (
             "<table>\n<thead>\n<tr><th>Feature</th><th>Value</th></tr>\n</thead>\n"
@@ -235,7 +245,12 @@ class HTMLReport:
 
     def _plotly_figures(self) -> list[tuple[str, str]]:
         """Build Plotly figures and return them as (title, HTML div) pairs."""
+        import plotly.graph_objects as go  # noqa: PLC0415
+
         figures: list[tuple[str, str]] = []
+
+        def _js_flag() -> bool | Literal["cdn"]:
+            return self._include_plotlyjs if not figures else False
 
         backtest = self._result.backtest
         if backtest is not None:
@@ -254,7 +269,7 @@ class HTMLReport:
                 plot_bgcolor="#1e293b",
                 font={"color": "#e2e8f0"},
             )
-            figures.append(("Equity", fig.to_html(full_html=False, include_plotlyjs="cdn")))
+            figures.append(("Equity", fig.to_html(full_html=False, include_plotlyjs=_js_flag())))
 
             drawdown = backtest.drawdown
             fig = go.Figure()
@@ -276,7 +291,7 @@ class HTMLReport:
                 plot_bgcolor="#1e293b",
                 font={"color": "#e2e8f0"},
             )
-            figures.append(("Drawdown", fig.to_html(full_html=False, include_plotlyjs="cdn")))
+            figures.append(("Drawdown", fig.to_html(full_html=False, include_plotlyjs=_js_flag())))
 
         # Regime path: stacked area of the posterior probabilities.
         probs = self._result.walkforward.probabilities
@@ -301,7 +316,7 @@ class HTMLReport:
             plot_bgcolor="#1e293b",
             font={"color": "#e2e8f0"},
         )
-        figures.append(("Regimes", fig.to_html(full_html=False, include_plotlyjs="cdn")))
+        figures.append(("Regimes", fig.to_html(full_html=False, include_plotlyjs=_js_flag())))
 
         return figures
 
@@ -310,11 +325,12 @@ class HTMLReport:
         try:
             figures = self._plotly_figures()
         except ModuleNotFoundError as exc:
-            return f'<p class="negative">{exc}</p>'
+            return f'<p class="negative">{html.escape(str(exc), quote=True)}</p>'
 
         parts = []
         for title, div in figures:
-            section = f'<div class="section"><h3>{title}</h3>'
+            safe_title = html.escape(title, quote=True)
+            section = f'<div class="section"><h3>{safe_title}</h3>'
             plot = f'<div class="plot">{div}</div></div>'
             parts.append(section + plot)
         return "\n".join(parts)
@@ -322,21 +338,21 @@ class HTMLReport:
     def render(self) -> str:
         """Return the full HTML document as a string."""
         manifest = self._result.manifest
-        asof = self._result.walkforward.labels.index[-1].date()
+        asof = html.escape(str(self._result.walkforward.labels.index[-1].date()), quote=True)
+        provenance = html.escape(manifest.provenance_line(), quote=True)
 
-        css_b64 = base64.b64encode(_CSS.encode()).decode()
         return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>regimelab report — {asof}</title>
-    <link rel="stylesheet" href="data:text/css;base64,{css_b64}">
+    <style>{_CSS}</style>
 </head>
 <body>
 <div class="container">
     <h1>regimelab</h1>
-    <p class="provenance">{manifest.provenance_line()} | as-of {asof}</p>
+    <p class="provenance">{provenance} | as-of {asof}</p>
 
     <div class="section">
         <h2>Performance summary</h2>
@@ -359,7 +375,12 @@ class HTMLReport:
 </html>"""
 
 
-def write_html_report(result: PipelineResult, path: Path | str) -> Path:
+def write_html_report(
+    result: PipelineResult,
+    path: Path | str,
+    *,
+    include_plotlyjs: bool | Literal["cdn"] = True,
+) -> Path:
     """Render and write a report to disk.
 
     Parameters
@@ -368,13 +389,16 @@ def write_html_report(result: PipelineResult, path: Path | str) -> Path:
         Output of :func:`~regimelab.pipeline.run_pipeline`.
     path
         Destination file path. Parent directories are created on demand.
+    include_plotlyjs
+        Passed to Plotly for the first chart (``True`` embeds the library for
+        offline viewing; ``"cdn"`` references the Plotly CDN; ``False`` omits it).
 
     Returns
     -------
     pathlib.Path
         The path the report was written to.
     """
-    report = HTMLReport(result)
+    report = HTMLReport(result, include_plotlyjs=include_plotlyjs)
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report.render(), encoding="utf-8")

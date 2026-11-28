@@ -76,7 +76,7 @@ class RegimeLabApp:
                         yield Label("Feature snapshot", classes="big")
                         table: Any = DataTable(zebra_stripes=True)
                         table.add_columns("Feature", "Value")
-                        for name in payload.features.model_fields:
+                        for name in type(payload.features).model_fields:
                             value = getattr(payload.features, name)
                             rendered = "—" if value is None else f"{value:.4f}"
                             table.add_row(name, rendered)

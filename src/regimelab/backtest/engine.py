@@ -44,6 +44,7 @@ without a preceding input observation may have undefined returns.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
@@ -235,6 +236,61 @@ def target_weight_frame(
     return frame.astype("float64")
 
 
+def _validate_price_frame(prices: pd.DataFrame) -> None:
+    """Require unique columns and an ascending, unique, tz-naive DatetimeIndex."""
+    if not isinstance(prices.index, pd.DatetimeIndex):
+        msg = f"prices index must be a DatetimeIndex, got {type(prices.index).__name__}"
+        raise ValueError(msg)
+    if (
+        prices.index.tz is not None
+        or prices.index.hasnans
+        or not prices.index.is_unique
+        or not prices.index.is_monotonic_increasing
+    ):
+        msg = "prices index must be unique, ascending, non-missing and timezone-naive"
+        raise ValueError(msg)
+    if not prices.columns.is_unique:
+        msg = "prices contains duplicate columns"
+        raise ValueError(msg)
+
+
+def _validate_legacy_inputs(
+    prices: pd.DataFrame,
+    target_weights: pd.DataFrame,
+    settings: Settings,
+) -> None:
+    """Validate calendar ordering and financing settings for ``simulate_weights``."""
+    _validate_price_frame(prices)
+    if not target_weights.empty:
+        if not isinstance(target_weights.index, pd.DatetimeIndex):
+            msg = (
+                "target_weights index must be a DatetimeIndex, "
+                f"got {type(target_weights.index).__name__}"
+            )
+            raise ValueError(msg)
+        if (
+            target_weights.index.tz is not None
+            or target_weights.index.hasnans
+            or not target_weights.index.is_unique
+            or not target_weights.index.is_monotonic_increasing
+        ):
+            msg = (
+                "target_weights index must be unique, ascending, non-missing and timezone-naive"
+            )
+            raise ValueError(msg)
+
+    cfg = settings.backtest
+    if not math.isfinite(cfg.initial_capital) or cfg.initial_capital <= 0.0:
+        msg = "initial_capital must be finite and positive"
+        raise ValueError(msg)
+    if not math.isfinite(cfg.risk_free_rate) or cfg.risk_free_rate < 0.0:
+        msg = "risk_free_rate must be finite and non-negative"
+        raise ValueError(msg)
+    if not math.isfinite(cfg.transaction_cost_bps) or cfg.transaction_cost_bps < 0.0:
+        msg = "transaction_cost_bps must be finite and non-negative"
+        raise ValueError(msg)
+
+
 def _validated_weight_frame(
     target_weights: pd.DataFrame,
     prices: pd.DataFrame,
@@ -415,6 +471,8 @@ def simulate_weights(
         only the benchmark's first interval may lack a preceding observation
         when evaluation begins at the first input row.
     """
+    _validate_price_frame(prices)
+
     backtest_cfg = settings.backtest
     benchmark = settings.data.benchmark
 
@@ -554,6 +612,8 @@ def run_backtest(
     ValueError
         If the benchmark is absent or no session survives alignment.
     """
+
+    _validate_price_frame(prices)
 
     backtest_cfg = settings.backtest
     benchmark = settings.data.benchmark

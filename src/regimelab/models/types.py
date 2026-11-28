@@ -176,11 +176,13 @@ STRESS_SIGNS: Final[Mapping[str, Literal[-1, 1]]] = MappingProxyType(
 # Single source of truth for each classifier's default ranking method: the
 # ``ranking_method`` ClassVar on every model and the ``None`` branch of
 # ``ModelSettings`` both read this table.
-DEFAULT_RANKING_METHODS: Final[Mapping[str, RankingMethod]] = {
-    "hmm": RankingMethod.STRESS,
-    "hamilton": RankingMethod.STRESS,
-    "gmm": RankingMethod.VOLATILITY,
-}
+DEFAULT_RANKING_METHODS: Final[Mapping[str, RankingMethod]] = MappingProxyType(
+    {
+        "hmm": RankingMethod.STRESS,
+        "hamilton": RankingMethod.STRESS,
+        "gmm": RankingMethod.VOLATILITY,
+    },
+)
 """Default :class:`RankingMethod` per classifier name."""
 
 
