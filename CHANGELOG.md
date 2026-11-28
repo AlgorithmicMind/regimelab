@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 - 2026-11-28
+
+- Security hardening across model serialization (`FittedRegime.load` rejects symlinks, enforces ZIP/metadata size limits, validates array shapes/dtypes/invariants, and uses atomic writes), local artifact/cache/Parquet storage (strict allow-lists, path-traversal guards, Windows reserved-name blocking, atomic writes, and home-path redaction), official volatility feeds (HTTPS-only URLs and redirects, 20 MiB cap, fail-closed TLS verification), TOML config loading (fail-closed validation, unknown-key and Pydantic settings kwarg injection blocking, non-finite float rejection), and HTML reports (strict HTML escaping and offline single-bundle Plotly default).
+- Reliability fixes: `ttl_hours=0` cache bypass on closed ranges, NaN/non-positive price guards in volatility/log-returns/legacy backtest, all-NaN diagnostic column handling in walk-forward, `MappingProxyType` immutability on `DEFAULT_RANKING_METHODS`, and Pydantic v2.11 `model_fields` compatibility.
+- Added `SECURITY.md`, aligned package author metadata to `AlgorithmicMind`, included `SECURITY.md` in sdist packaging, and removed stale debug artifacts.
+
 ## 0.5.0 - 2026-11-05
 
 - Added an opt-in `rebalance_policy="each_instruction"` for newly eligible explicit decisions, reusing the existing next-open ledger and self-financing costs; carried decisions do not trigger restoration.

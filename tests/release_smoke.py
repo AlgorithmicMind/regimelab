@@ -26,8 +26,8 @@ def main() -> None:  # noqa: PLR0915
     configuration = (prefix / "pyvenv.cfg").read_text(encoding="utf-8").lower()
     assert "include-system-site-packages = false" in configuration
     assert module_path.is_relative_to(site), (module_path, site)
-    assert regimelab.__version__ == "0.5.0"
-    assert importlib.metadata.version("regimelab") == "0.5.0"
+    assert regimelab.__version__ == "0.5.1"
+    assert importlib.metadata.version("regimelab") == "0.5.1"
     distribution = importlib.metadata.distribution("regimelab")
     direct_url = distribution.read_text("direct_url.json")
     if direct_url:

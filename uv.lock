@@ -1414,7 +1414,7 @@ wheels = [
 
 [[package]]
 name = "regimelab"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "." }
 dependencies = [
     { name = "hmmlearn" },

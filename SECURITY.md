@@ -7,7 +7,7 @@ Security fixes are applied to the latest minor release on the `main` branch.
 | Version | Supported |
 | :--- | :--- |
 | `0.5.x` (latest) | :white_check_mark: |
-| `< 0.5.0` | :x: (upgrade to `>=0.5.0`) |
+| `< 0.5.1` | :x: (upgrade to `>=0.5.1`) |
 
 ## Security Model & Threat Boundaries
 
